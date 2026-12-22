@@ -41,11 +41,11 @@ Alternatively, run the `build.sh` file to create an XPI package and drag it to Z
 
 ## Requirements
 
-- Tested on Zotero 7.1 beta
+- Zotero 7–11. In Zotero 11, each window has its own focused mode.
 
 ## Acknowledgements
 
-GPT o3 and the following scripts and the plugin:
+ChatGPT Codex and the following scripts and the plugin:
 - https://github.com/windingwind/zotero-actions-tags/discussions/385
 - https://github.com/windingwind/zotero-actions-tags/discussions/169
 - https://github.com/wmstack/Zotero-Toggle-Bars

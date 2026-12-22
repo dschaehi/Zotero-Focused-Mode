@@ -5,11 +5,11 @@ function log(msg) {
 }
 
 function install() {
-  log("Installed 2.0");
+  log("Installed");
 }
 
 async function startup({ id, version, rootURI }) {
-  log("Starting 2.0");
+  log("Starting");
 
   Zotero.PreferencePanes.register({
     pluginID: 'zotero-focused-mode@jaeheelee.de',
@@ -17,7 +17,12 @@ async function startup({ id, version, rootURI }) {
     scripts: [rootURI + 'preferences.js']
   });
 
-  Services.scriptloader.loadSubScript(rootURI + 'toggle.js');
+  const url = rootURI + 'toggle.js';
+  if (Zotero.platformMajorVersion >= 153) {
+    Services.scriptloader.loadSubScriptWithOptions(url, { target: globalThis, allowUnsafeURL: true });
+  } else {
+    Services.scriptloader.loadSubScript(url);
+  }
   Toggles.init({ id, version, rootURI });
   Toggles.addToAllWindows();
   await Toggles.main();
@@ -32,11 +37,11 @@ function onMainWindowUnload({ window }) {
 }
 
 function shutdown() {
-  log("Shutting down 2.0");
+  log("Shutting down");
   Toggles.removeFromAllWindows();
   Toggles = undefined;
 }
 
 function uninstall() {
-  log("Uninstalled 2.0");
+  log("Uninstalled");
 }

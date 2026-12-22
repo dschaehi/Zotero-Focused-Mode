@@ -3,12 +3,12 @@
       "zotero-focused-mode@jaeheelee.de": {
         "updates": [
           {
-            "version": "0.6.7",
+            "version": "0.6.8",
             "update_link": "https://github.com/dschaehi/Zotero-Focused-Mode/releases/latest/download/zotero-focused-mode.xpi",
             "applications": {
               "zotero": {
                 "strict_min_version": "6.999",
-                "strict_max_version": "10.0.*"
+                "strict_max_version": "11.*"
               }
             }
           }

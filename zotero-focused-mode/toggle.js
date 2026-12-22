@@ -43,11 +43,31 @@ Toggles = {
     this.rootURI = rootURI;
     this.initialized = true;
 
-    // Ensure fullscreen CSS is ready
-    this.ensureFullscreenCSS();
+    this.windows = new Map();
+    this.onReader = ({ reader }) => this.syncReader(reader);
+    Zotero.Reader.registerEventListener('renderToolbar', this.onReader, id);
+    this.tabObserverID = Zotero.Notifier.registerObserver({
+      notify: (event, type, ids) => {
+        if (event === 'close') {
+          for (const controller of this.windows.values()) {
+            controller.pruneReaderListeners();
+          }
+        } else if (event === 'select' || event === 'load') {
+          for (const tabID of ids) this.syncReader(Zotero.Reader.getByTabID(tabID));
+        }
+      }
+    }, ['tab'], id);
+  },
 
-    // Register tab selection listener
-    this.registerTabChangeListener();
+  syncReader(reader) {
+    if (!reader?._iframeWindow) return;
+    const controller = this.windows.get(reader._window);
+    if (!controller) return;
+    for (const other of this.windows.values()) {
+      if (other !== controller) other.pruneReaderListeners(reader);
+    }
+    controller.bindReader(reader);
+    controller.toggleAnnotation(!controller.states.annotationBar, [reader]);
   },
 
   log(msg) {
@@ -102,8 +122,6 @@ Toggles = {
         targetKey = isMac ? key.mac : key.other;
       }
 
-      // Always log shortcut attempts for debugging
-      this.log(`Key pressed: ${event.key}, ctrl=${event.ctrlKey}, cmd=${event.metaKey}, platform=${isMac ? 'Mac' : 'Other'}`);
 
       // For Cmd+Ctrl+F on Mac
       if (isMac && targetKey === 'f' && options.requireCtrlCmd &&
@@ -149,17 +167,22 @@ Toggles = {
     });
   },
 
-  toggleReaderListeners(window, key, callback, options = {}) {
-    const readers = Zotero.Reader?._readers || [];
-    for (const reader of readers) {
-      const readerDoc = reader?._iframeWindow?.document;
-      const ownerWindow = readerDoc?.defaultView?.top || readerDoc?.defaultView;
-      if (!readerDoc || ownerWindow !== window) {
-        continue;
-      }
+  bindReader(reader) {
+    const doc = reader._iframeWindow?.document;
+    if (!doc || !this.shortcutCallback) return;
+    this.toggleListener(doc, this.SHORTCUTS.FOCUSED_MODE, this.shortcutCallback,
+      { requireCtrlCmd: true, f11Special: true });
+    const shortcut = this.registeredShortcuts.find(entry => entry.doc === doc);
+    shortcut.reader = reader;
+  },
 
-      this.toggleListener(readerDoc, key, callback, options);
-    }
+  pruneReaderListeners(moved) {
+    this.registeredShortcuts = this.registeredShortcuts.filter(({ reader, doc, handler }) => {
+      if (!reader || (reader !== moved && reader._window === this.window &&
+          Zotero.Reader._readers.includes(reader))) return true;
+      doc.removeEventListener('keydown', handler, true);
+      return false;
+    });
   },
 
   /**
@@ -170,30 +193,19 @@ Toggles = {
     menuItem.id = id;
     menuItem.setAttribute('data-l10n-id', l10nId);
 
-    // Create a wrapper that logs execution and only runs when document is viewed
-    const wrappedCallback = () => {
-      const isViewing = this.isViewingDocument();
-      this.log(`Menu item clicked: ${id}, document is being viewed: ${isViewing}`);
-
-      // Remove this condition to make menu items work regardless of document view
-      // if (!isViewing) return;
-
-      callback();
-    };
-
-    menuItem.addEventListener('command', wrappedCallback);
+    menuItem.addEventListener('command', callback);
     this.storeAddedElement(menuItem);
 
     // Add keyboard shortcut - always register it
     if (shortcutKey) {
-      this.toggleListener(doc, shortcutKey, wrappedCallback, {
+      this.toggleListener(doc, shortcutKey, callback, {
         requireCtrlCmd,
         f11Special
       });
-      this.toggleReaderListeners(doc.defaultView, shortcutKey, wrappedCallback, {
-        requireCtrlCmd,
-        f11Special
-      });
+      this.shortcutCallback = callback;
+      for (const reader of Zotero.Reader._readers) {
+        if (reader._window === this.window) this.bindReader(reader);
+      }
     }
 
     return menuItem;
@@ -234,8 +246,8 @@ Toggles = {
         id: 'toggle-focused-right-click-reader-sep'
       }),
     };
-    items.mainItem.hidden = !this.states.fullscreen;
-    items.mainSeparator.hidden = !this.states.fullscreen;
+    items.mainItem.hidden = !this.states.focused;
+    items.mainSeparator.hidden = !this.states.focused;
 
     this.rightClickMenuItems.set(doc, items);
     return items;
@@ -272,9 +284,6 @@ Toggles = {
       });
       viewPopup.appendChild(focusedModeCombinedItem);
 
-      // Set up dynamic menu item state updating
-      this.setupMenuItemUpdating(doc, [focusedModeCombinedItem]);
-
       // add right-click menu items
       const { mainItem, mainSeparator } = this.getRightClickMenuItems(doc);
       const mainRightClick = doc.getElementById('zotero-itemmenu');
@@ -308,7 +317,7 @@ Toggles = {
     }
   },
 
-  toggleAnnotation(hide) {
+  toggleAnnotation(hide, readers = Zotero.Reader._readers) {
     try {
       this.log('hide annotation bar = ' + Zotero.Prefs.get(this.PREFS.HIDE_ANNOTATION_BAR, true))
 
@@ -316,12 +325,12 @@ Toggles = {
       // Use the provided state or toggle based on current state
       const shouldHide = forceState ? hide : this.states.annotationBar;
 
-      Zotero.Reader._readers.forEach(reader => {
-        if (!reader || !reader._iframeWindow) return;
+      readers.forEach(reader => {
+        if (reader?._window !== this.window || !reader._iframeWindow) return;
 
         const doc = reader._iframeWindow.document;
         if (doc.documentElement) {
-          doc.documentElement.dataset.hideAnnotationBar ??= this.hideAnnotationBar
+          doc.documentElement.dataset.hideAnnotationBar = this.hideAnnotationBar;
         }
 
         // Save scroll position before modifying styles
@@ -374,71 +383,6 @@ Toggles = {
       this.log(`Annotation UI ${this.states.annotationBar ? 'visible' : 'hidden'}`);
     } catch (e) {
       this.log(`Error toggling annotation UI: ${e.message}`);
-    }
-  },
-
-  // Helper to adjust element style
-  adjustElement(element, property, value) {
-    if (element) element.style[property] = value;
-  },
-
-  // Helper to reset element style
-  resetElement(element) {
-    if (element) element.removeAttribute("style");
-  },
-
-  toggleCombined(doc) {
-    try {
-      // If tab bar is visible and annotation bar is hidden,
-      // only hide the tab bar without showing annotation bar
-      if (this.states.tabBar && !this.states.annotationBar) {
-        this.toggleTabBar(doc);
-      }
-      // If both are visible or both are hidden, toggle both
-      else if ((this.states.tabBar && this.states.annotationBar) ||
-              (!this.states.tabBar && !this.states.annotationBar)) {
-        this.toggleTabBar(doc);
-        this.toggleAnnotation();
-      }
-      // If tab bar is hidden and annotation bar is visible,
-      // only show tab bar without hiding annotation bar
-      else if (!this.states.tabBar && this.states.annotationBar) {
-        this.toggleTabBar(doc);
-      }
-
-      this.log(`Combined toggle: tab bar ${this.states.tabBar ? 'visible' : 'hidden'}, ` +
-               `annotation bar ${this.states.annotationBar ? 'visible' : 'hidden'}`);
-    } catch (e) {
-      this.log(`Error toggling combined tab bar and annotation bar: ${e.message}`);
-    }
-  },
-
-  toggleFocusedMode(window) {
-    try {
-      if (!window) {
-        this.log("Error: No window provided to toggleFocusedMode");
-        return;
-      }
-
-      const enteringFocusedMode = !this.states.focused;
-
-      if (enteringFocusedMode) {
-        this.states.fullscreenEnteredByFocusedMode = !window.fullScreen;
-        if (this.states.fullscreenEnteredByFocusedMode) {
-          window.fullScreen = true;
-        }
-      } else {
-        if (this.states.fullscreenEnteredByFocusedMode && window.fullScreen) {
-          window.fullScreen = false;
-        }
-        this.states.fullscreenEnteredByFocusedMode = false;
-      }
-
-      this.states.fullscreen = window.fullScreen;
-      this.states.focused = enteringFocusedMode;
-      this.log(`Toggled focused mode: ${enteringFocusedMode ? 'enabled' : 'disabled'}`);
-    } catch (e) {
-      this.log(`Error toggling focused mode: ${e.message}`);
     }
   },
 
@@ -526,7 +470,7 @@ Toggles = {
         this.removeMouseListener(doc);
         this.removeRightClickMenuItem(doc);
       }
-      this.log(`listener length: ${this.registeredMouseListeners?.size}`);
+
 
       if (enteringFullscreen) {
         this.states.fullscreenEnteredByFocusedMode = !wasFullscreen;
@@ -552,7 +496,7 @@ Toggles = {
       // Toggle UI elements
       this.toggleTabBar(doc, enteringFullscreen);
       this.toggleAnnotation(enteringFullscreen);
-      if (this.hideAnnotationBar) {
+      if (enteringFullscreen ? this.hideAnnotationBar : this.savedPane !== undefined) {
         this.toggleContextPane(enteringFullscreen);
       }
 
@@ -564,30 +508,23 @@ Toggles = {
 
   toggleContextPane(hide) {
     try {
-      const doc = Zotero.getMainWindow().document;
-      const splitter = doc.querySelector('#zotero-context-splitter');
-      if (!splitter) {
-        this.log("Context pane splitter not found");
-        return;
-      }
-
-      if (hide) {
-        // Store current state before collapsing
-        const currentState = splitter.getAttribute('state') || '';
-        splitter.dataset.prevState = currentState;
-        splitter.setAttribute('state', 'collapsed');
-        this.log("Context pane hidden");
+      const pane = this.window.ZoteroContextPane;
+      if (pane && typeof pane.collapsed === 'boolean') {
+        if (hide) this.savedPane = pane.collapsed;
+        if (this.savedPane !== undefined) pane.collapsed = hide || this.savedPane;
       } else {
-        // Restore previous state
-        const prev = splitter.dataset.prevState ?? '';
-        if (prev) {
-          splitter.setAttribute('state', prev);
-        } else {
+        const splitter = this.window.document.querySelector('#zotero-context-splitter');
+        if (!splitter) return;
+        if (hide) {
+          this.savedPane = splitter.getAttribute('state');
+          splitter.setAttribute('state', 'collapsed');
+        } else if (this.savedPane) {
+          splitter.setAttribute('state', this.savedPane);
+        } else if (this.savedPane !== undefined) {
           splitter.removeAttribute('state');
         }
-        delete splitter.dataset.prevState;
-        this.log(`Context pane restored to state: ${prev || 'default'}`);
       }
+      if (!hide) delete this.savedPane;
     } catch (e) {
       this.log(`Error toggling context pane: ${e.message}`);
     }
@@ -608,55 +545,6 @@ Toggles = {
   get disableHoverReveal() {
     return Zotero.Prefs.get(this.PREFS.DISABLE_HOVER_REVEAL, true) ?? false
   },
-
-  /**
-   * Check if a PDF document is currently being viewed
-   * @returns {boolean} True if viewing a document, false otherwise
-   */
-  isViewingDocument() {
-    try {
-      // Simple and reliable method: check if we're in a reader tab
-      if (Zotero.Tabs && Zotero.Tabs.selectedID) {
-        const currentTabID = Zotero.Tabs.selectedID;
-        const isReaderTab = currentTabID.startsWith('reader-');
-
-        // Add more logging to debug what's happening
-        this.log(`Current tab: ${currentTabID}, is reader tab: ${isReaderTab}`);
-
-        return isReaderTab;
-      }
-
-      return false;
-    } catch (e) {
-      this.log(`Error in isViewingDocument: ${e.message}`);
-      return false;
-    }
-  },
-
-  /**
-   * Update menu item state based on document viewing status - simplified
-   */
-  setupMenuItemUpdating(doc, menuItems) {
-    // Keep items enabled all the time for now
-    this.log("Menu items will remain enabled");
-
-    // We could re-enable this later if needed
-    /*
-    const updateMenuItems = () => {
-      const isViewing = this.isViewingDocument();
-      for (const item of menuItems) {
-        if (item) {
-          item.disabled = false; // Always enabled for testing
-        }
-      }
-    };
-
-    // Initial update
-    updateMenuItems();
-    */
-  },
-
-  registeredMouseListeners: new Map(),
 
   addMouseListener(doc) {
     // If hover reveal is disabled in preferences, don't add mouse listeners
@@ -692,7 +580,7 @@ Toggles = {
 
     let hideMenuItemsTimeout = 0;
     const hideMenuItems = () => {
-      clearInterval(showMenuItemsTimeout);
+      clearTimeout(showMenuItemsTimeout);
       showMenuItemsTimeout = 0;
       if (hideMenuItemsTimeout > 0) {
         return;
@@ -717,39 +605,26 @@ Toggles = {
     }
 
     const onLeaveListener = (e) => {
-      clearInterval(hideMenuItemsTimeout);
+      clearTimeout(hideMenuItemsTimeout);
       hideMenuItemsTimeout = 0;
     }
 
     listenerElement.addEventListener('mousemove', onMoveListener, { passive: true });
     listenerElement.addEventListener('mouseleave', onLeaveListener, { passive: true });
 
-    this.registeredMouseListeners ??= new Map();
-    this.registeredMouseListeners.set(doc, [
-      {
-        handler: onMoveListener,
-        target: listenerElement,
-      },
-      {
-        handler: onLeaveListener,
-        target: listenerElement,
-      }
-    ]);
-    this.log('added fullscreen mouse listeners');
+    this.stopHover = () => {
+      clearTimeout(showMenuItemsTimeout);
+      clearTimeout(hideMenuItemsTimeout);
+      listenerElement.removeEventListener('mousemove', onMoveListener);
+      listenerElement.removeEventListener('mouseleave', onLeaveListener);
+    };
   },
 
-  removeMouseListener(doc) {
-    const listeners = this.registeredMouseListeners?.get(doc);
-    if (!listeners) {
-      return false
-    }
-    for (const listener of listeners) {
-      listener.target.removeEventListener('mousemove', listener.handler);
-    }
-    this.registeredMouseListeners.delete(doc);
+  removeMouseListener() {
+    this.stopHover?.();
+    this.stopHover = null;
   },
 
-  rightClickPopupObservers: new Map(),
 
   addRightClickMenuItem(doc, win = doc?.defaultView) {
     try {
@@ -757,39 +632,14 @@ Toggles = {
       mainSeparator.hidden = false;
       mainItem.hidden = false;
 
-      const observer = this.rightClickPopupObservers.get(doc)
-        || new win.MutationObserver((mutationList) => {
-          for (const mutation of mutationList) {
-            if (mutation.type === 'childList') {
-              const menu = mutation.addedNodes[0];
-              if (menu?.tagName?.toLowerCase() === 'menupopup') {
-                menu.appendChild(readerSeparator);
-                menu.appendChild(readerItem);
-              }
-            }
-          }
-        });
-      this.rightClickPopupObservers.set(doc, observer);
-
-      // Try multiple selectors to find the popupset for the reader context menu
-      // In main window, it's a sibling of browser.reader
-      // In standalone/new windows, it might be at a different location
-      let readerRightClick = doc.querySelector('browser.reader+popupset');
-      
-      // Fallback: try to find any popupset in the document (for standalone windows)
-      if (!readerRightClick) {
-        readerRightClick = doc.querySelector('popupset');
-        this.log('Using fallback popupset selector for standalone window');
-      }
-      
-      if (!readerRightClick) {
-        this.log('No popupset found for right-click menu');
-        return;
-      }
-      
-      observer.observe(readerRightClick, {
-        childList: true,
-      });
+      this.onPopup = event => {
+        const popup = event.target;
+        if (popup.localName === 'menupopup' &&
+            popup.parentNode?.matches?.('browser.reader + popupset')) {
+          popup.append(readerSeparator, readerItem);
+        }
+      };
+      doc.addEventListener('popupshowing', this.onPopup, true);
     } catch (e) {
       this.log(`Error adding popup observer: ${e.message}`);
     }
@@ -800,247 +650,74 @@ Toggles = {
       const { mainItem, mainSeparator } = this.getRightClickMenuItems(doc);
       mainItem.hidden = true;
       mainSeparator.hidden = true;
-      const observer = this.rightClickPopupObservers.get(doc);
-      observer?.disconnect();
+      doc.removeEventListener('popupshowing', this.onPopup, true);
+      this.onPopup = null;
     } catch (e) {
       this.log(`Error removing popup observer: ${e.message}`);
     }
   },
 
   addToWindow(window, manualPopup = false) {
-    try {
-      // Use Fluent for localization
-      window.MozXULElement.insertFTLIfNeeded("toggles.ftl");
-      this.addMenuItems(window.document, manualPopup);
-    } catch (e) {
-      this.log(`Error adding to window: ${e.message}`);
-    }
+    if (this.windows.has(window)) return;
+    const controller = Object.create(this);
+    controller.window = window;
+    controller.states = { ...this.states };
+    controller.addedElementIDs = [];
+    controller.registeredShortcuts = [];
+    this.windows.set(window, controller);
+    window.MozXULElement.insertFTLIfNeeded("toggles.ftl");
+    controller.ensureFullscreenCSS(window.document);
+    controller.addMenuItems(window.document, manualPopup);
   },
 
   addToAllWindows() {
-    try {
-      // Add to existing windows
-      const windows = Zotero.getMainWindows();
-      for (let win of windows) {
-        if (win.ZoteroPane) {
-          this.addToWindow(win);
-        }
-      }
-
-      // Add listener for new windows
-      const windowListener = {
-        onOpenWindow: (aWindow) => {
-          const domWindow = aWindow.QueryInterface(Components.interfaces.nsIInterfaceRequestor)
-            .getInterface(Components.interfaces.nsIDOMWindow);
-
-          domWindow.addEventListener("load", () => {
-            this.addToWindow(domWindow, true);
-          }, {once: true});
+    for (const win of Zotero.getMainWindows()) {
+      if (win.ZoteroPane) this.addToWindow(win);
+    }
+    // Before Zotero 11, standalone readers bypassed the main window hooks.
+    if (parseInt(Zotero.version, 10) < 11) {
+      this.windowListener = {
+        onOpenWindow: win => {
+          const reader = win.docShell.domWindow;
+          reader.addEventListener('load', () => {
+            if (!reader.location.href.endsWith('/reader.xhtml')) return;
+            this.addToWindow(reader, true);
+            reader.addEventListener('unload', () => this.removeFromWindow(reader), { once: true });
+          }, { once: true });
         }
       };
-
-      Services.wm.addListener(windowListener);
-    } catch (e) {
-      this.log(`Error adding to all windows: ${e.message}`);
+      Services.wm.addListener(this.windowListener);
     }
   },
 
   storeAddedElement(elem) {
-    if (!elem.id) {
-      throw new Error("Element must have an id");
-    }
     this.addedElementIDs.push(elem.id);
   },
 
   removeFromWindow(window) {
-    try {
-      const doc = window.document;
-
-      // Clear menu update intervals
-      if (this.menuUpdateIntervals) {
-        for (let intervalId of this.menuUpdateIntervals) {
-          window.clearInterval(intervalId);
-        }
-        this.menuUpdateIntervals = [];
-      }
-
-      // Remove keyboard event listeners
-      if (this.registeredShortcuts) {
-        this.registeredShortcuts = this.registeredShortcuts.filter((shortcut) => {
-          const shortcutWindow = shortcut.doc?.defaultView?.top || shortcut.doc?.defaultView;
-          const belongsToWindow = shortcut.doc === doc || shortcutWindow === window;
-
-          if (belongsToWindow && shortcut.handler) {
-            shortcut.doc.removeEventListener('keydown', shortcut.handler, true);
-          }
-
-          return !belongsToWindow;
-        });
-      }
-
-      // Remove all elements added to DOM
-      for (let id of this.addedElementIDs) {
-        const element = doc.getElementById(id);
-        if (element) element.remove();
-      }
-
-      // Remove localization
-      const ftlLink = doc.querySelector('[href="toggles.ftl"]');
-      if (ftlLink) ftlLink.remove();
-    } catch (e) {
-      this.log(`Error removing from window: ${e.message}`);
+    const controller = this.windows.get(window);
+    if (!controller) return;
+    this.windows.delete(window);
+    const doc = window.document;
+    if (controller.states.focused) controller.toggleFocusedModeCombined(doc);
+    for (const shortcut of controller.registeredShortcuts) {
+      shortcut.doc.removeEventListener('keydown', shortcut.handler, true);
     }
+    for (const id of controller.addedElementIDs) doc.getElementById(id)?.remove();
+    controller.rightClickMenuItems.delete(doc);
+    doc.querySelector('[href="toggles.ftl"]')?.remove();
   },
 
   removeFromAllWindows() {
-    // Clean up tab listener if it exists
-    if (this.tabListener && Zotero.Tabs && typeof Zotero.Tabs.removeListener === 'function') {
-      Zotero.Tabs.removeListener(this.tabListener);
-    }
-
-    // Clean up mutation observer if it exists
-    if (this.tabObserver) {
-      this.tabObserver.disconnect();
-    }
-
-    // Existing code
-    const windows = Zotero.getMainWindows();
-    for (let win of windows) {
-      if (win.ZoteroPane) {
-        this.removeFromWindow(win);
-      }
-    }
-  },
-
-  registerTabChangeListener() {
-    try {
-      // Method 1: Use Zotero's Tabs API
-      if (Zotero.Tabs && typeof Zotero.Tabs.addListener === 'function') {
-        this.tabListener = {
-          onSelect: (tab) => {
-            this.restoreUIElementsOnTabChange();
-          }
-        };
-        Zotero.Tabs.addListener(this.tabListener);
-        this.log("Tab change listener registered via API");
-      }
-
-      // Method 2: Enhanced keyboard shortcut monitoring for tab navigation
-      const windows = Zotero.getMainWindows();
-      for (let win of windows) {
-        if (win.ZoteroPane) {
-          // Monitor keyboard events at the capturing phase
-          win.document.addEventListener('keydown', (event) => {
-            // Check for tab navigation shortcuts (Cmd+Shift+[ or ], Cmd+number)
-            if ((event.metaKey && event.shiftKey && (event.key === '[' || event.key === ']')) ||
-                (event.metaKey && /^\d$/.test(event.key))) {
-              // Longer delay to ensure tab change completes
-              setTimeout(() => this.restoreUIElementsOnTabChange(), 50);
-            }
-          }, true);
-
-          // Also watch for keyup events
-          win.document.addEventListener('keyup', (event) => {
-            if ((event.metaKey && event.shiftKey && (event.key === '[' || event.key === ']')) ||
-                (event.metaKey && /^\d$/.test(event.key))) {
-              setTimeout(() => this.restoreUIElementsOnTabChange(), 50);
-            }
-          }, true);
-
-          // Method 3: Monitor tab element clicks directly
-          const tabList = win.document.getElementById("zotero-tab-toolbar");
-          if (tabList) {
-            tabList.addEventListener('click', () => {
-              setTimeout(() => this.restoreUIElementsOnTabChange(), 50);
-            }, true);
-          }
-
-          // Method 4: Broader mutation observer for tab changes
-          const mainWindow = win.document.getElementById("main-window");
-          if (mainWindow) {
-            this.tabObserver = new win.MutationObserver((mutations) => {
-              for (const mutation of mutations) {
-                // Look for relevant changes to detect tab switching
-                if (mutation.type === 'attributes' &&
-                    (mutation.attributeName === 'selected' ||
-                     mutation.attributeName === 'class')) {
-                  setTimeout(() => this.restoreUIElementsOnTabChange(), 50);
-                  break;
-                }
-              }
-            });
-
-            // Configure observer with appropriate options
-            this.tabObserver.observe(mainWindow, {
-              attributes: true,
-              subtree: true,
-              attributeFilter: ['selected', 'class']
-            });
-
-            this.log("Tab mutation observer configured");
-          }
-
-          // Method 5: Use window's hashchange event
-          win.addEventListener('hashchange', () => {
-            setTimeout(() => this.restoreUIElementsOnTabChange(), 50);
-          });
-        }
-      }
-    } catch (e) {
-      this.log(`Error registering tab change listener: ${e.message}`);
-    }
-  },
-
-  restoreUIElementsOnTabChange() {
-    try {
-      // Get main window document
-      const doc = Zotero.getMainWindow().document;
-
-      // If we're in fullscreen/focused mode, leave elements hidden
-      if (this.states.focused) {
-        return;
-      }
-
-      // Otherwise restore all UI elements to visible
-      if (!this.states.tabBar) {
-        this.toggleTabBar(doc);
-        this.log("Tab bar restored on tab change");
-      }
-
-      // Restore annotation bar if hidden
-      if (!this.states.annotationBar) {
-        Zotero.Reader._readers.forEach(reader => {
-          if (!reader || !reader._iframeWindow) return;
-
-          const rdoc = reader._iframeWindow.document;
-          const style = rdoc.getElementById('toggle-bars-reader-style');
-          if (style) style.remove();
-
-          // Restore annotation bar
-          this.resetElement(rdoc.querySelector(".toolbar"));
-          this.resetElement(rdoc.querySelector("#split-view"));
-          this.resetElement(rdoc.querySelector("#viewerContainer"));
-          this.resetElement(rdoc.querySelector("#sidebarContainer"));
-        });
-
-        this.states.annotationBar = true;
-        this.log("Annotation bar restored on tab change");
-      }
-    } catch (e) {
-      this.log(`Error restoring UI elements: ${e.message}`);
-    }
-  },
-
-  debugTabChangeHandling() {
-    this.log("DEBUG: Testing tab change handling");
-    this.log(`Current state - tabBar: ${this.states.tabBar}, annotationBar: ${this.states.annotationBar}, focused: ${this.states.focused}`);
-    this.restoreUIElementsOnTabChange();
-    this.log("DEBUG: Tab change handling test complete");
+    Zotero.Notifier.unregisterObserver(this.tabObserverID);
+    Zotero.Reader.unregisterEventListener('renderToolbar', this.onReader);
+    if (this.windowListener) Services.wm.removeListener(this.windowListener);
+    for (const win of this.windows.keys()) this.removeFromWindow(win);
   },
 
   ensureFullscreenCSS(doc) {
     try {
-      const targetDoc = doc || Zotero.getMainWindow().document;
+      const targetDoc = doc;
       if (targetDoc.getElementById('fullscreen-style')) return;
 
       const style = targetDoc.createElement('style');
