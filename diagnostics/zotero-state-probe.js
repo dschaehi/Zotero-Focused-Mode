@@ -59,7 +59,7 @@
       sidebar: nodeState(doc, '#sidebarContainer'),
       splitView: nodeState(doc, '#split-view'),
       viewer: nodeState(doc, '#viewerContainer'),
-      injectedStyle: nodeState(doc, '#toggle-bars-reader-style')
+      injectedStyle: nodeState(doc, '#zotero-focused-mode-style')
     };
   }
 
@@ -73,16 +73,12 @@
 
   function capture(phase, win = Zotero.getMainWindow()) {
     const doc = win.document;
-    // `Toggles` is normally global to the bootstrap script, rather than the
-    // developer-runner global. Check the target window first and retain a
-    // null value when the runtime does not expose it.
-    const toggles = win.Toggles || globalThis.Toggles || null;
     const snapshot = {
       phase,
       capturedAt: new Date().toISOString(),
       zoteroVersion: Zotero.version,
       platform: Services.appinfo.OS,
-      selectedTab: Zotero.Tabs?.selectedID || null,
+      selectedTab: win.Zotero_Tabs?.selectedID ?? Zotero.Tabs?.selectedID ?? null,
       window: {
         fullScreen: win.fullScreen,
         screenX: win.screenX,
@@ -102,22 +98,16 @@
         nativeTitleBar: nodeState(doc, '#titlebar'),
         browser: nodeState(doc, '#browser'),
         contextSplitter: nodeState(doc, '#zotero-context-splitter'),
-        fullscreenStyle: nodeState(doc, '#fullscreen-style')
+        fullscreenStyle: nodeState(doc, '#zotero-focused-mode-style')
       },
       readers: (Zotero.Reader?._readers || []).map(readerState).filter(Boolean),
       preferences: {
-        contextPaneState: pref('extensions.focusedMode.contextPaneState'),
         hideAnnotationBar: pref('extensions.focusedMode.hideAnnotationBar'),
         disableHoverReveal: pref('extensions.focusedMode.disableHoverReveal')
       },
-      plugin: toggles && {
-        states: { ...toggles.states },
-        addedElementIDs: [...(toggles.addedElementIDs || [])],
-        shortcutCount: (toggles.registeredShortcuts || []).length,
-        mouseListenerCount: toggles.registeredMouseListeners?.size || 0,
-        popupObserverCount: toggles.rightClickPopupObservers?.size || 0,
-        hasTabListener: Boolean(toggles.tabListener),
-        hasTabObserver: Boolean(toggles.tabObserver)
+      plugin: {
+        concealed: doc.documentElement.getAttribute('data-zotero-focused-mode') === 'window',
+        loaded: Boolean(doc.getElementById('zotero-focused-mode-style'))
       }
     };
     this.snapshots.push(snapshot);

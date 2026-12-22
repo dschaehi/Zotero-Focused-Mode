@@ -1,0 +1,30 @@
+:root[data-zotero-focused-mode="window"] {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+:root[data-zotero-focused-mode="window"] #mainPane {
+  width: 100vw;
+  height: 100vh;
+}
+
+:root[data-zotero-focused-mode="window"] :is(
+  .zotero-toolbar, .zotero-tb-button, #zotero-title-bar, #main-menubar, #titlebar, .topbar
+),
+:root[data-zotero-focused-mode="reader"] :is(.toolbar, #sidebarContainer, .sidebar-resizer) {
+  display: none !important;
+}
+
+:root[data-zotero-focused-mode="reader"] :is(#split-view, .split-view) {
+  top: 0 !important;
+  inset-inline: 0 !important;
+}
+
+:root[data-zotero-focused-mode="reader"] #viewerContainer {
+  top: 0 !important;
+}
+
+:root[data-zotero-focused-mode="reader"] .view-popup {
+  margin-top: -40px !important;
+}

@@ -1,7 +1,8 @@
 # Focused Mode diagnostics and reproduction
 
-This commit is diagnostic only. It adds no lifecycle, state-restoration, or
-fullscreen behavior change.
+Run `node --test` for the simulated window and reader checks. For a live run,
+use the isolated profile below. The archived screenshots and execution notes
+describe version 0.6.2.
 
 ## Test isolation and build
 
@@ -61,7 +62,18 @@ ordinary-library cell. Record a screenshot and JSON file for each cell.
 Also record interrupted fullscreen transitions, an initially-fullscreen window,
 and whether listener/observer counts grow across the cycles.
 
-## Lifecycle inventory (source evidence)
+## Current implementation
+
+`bootstrap.js` owns the window registry and Zotero observers. Each
+`FocusedWindow` in `focusedMode.js` saves pane and native title-bar state
+for one session. `reader.js` tracks reader documents as tabs move.
+`focusedMode.css` applies only while a document root carries the plugin's
+`data-zotero-focused-mode` attribute. Hover reveal temporarily removes it.
+On exit, verify the attribute disappears and the original pane, chrome,
+fullscreen state and scroll position return. On disable, check that the
+`zotero-focused-mode-style` nodes disappear too.
+
+## Historical lifecycle inventory (0.6.2)
 
 `bootstrap.js` loads `toggle.js`, initializes global `Toggles`, installs UI in
 existing windows, and registers future-window handling. Shutdown only calls
