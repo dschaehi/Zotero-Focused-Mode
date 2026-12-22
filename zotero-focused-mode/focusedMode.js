@@ -1,3 +1,27 @@
+function requestEmulatedFullscreen(root) {
+  const prefs = Services.prefs;
+  const native = 'full-screen-api.macos-native-full-screen';
+  const fade = 'full-screen-api.transition-duration.enter';
+  if (!root.requestFullscreen || !root.ownerDocument.fullscreenEnabled ||
+      [native, fade].some(key => !prefs.getPrefType(key) ||
+        prefs.prefIsLocked(key) || prefs.prefHasUserValue(key))) {
+    return null;
+  }
+
+  // Gecko must select the transition synchronously so other windows keep their defaults.
+  const defaults = prefs.getDefaultBranch('');
+  const originalNative = defaults.getBoolPref(native);
+  const originalFade = defaults.getStringPref(fade);
+  try {
+    defaults.setStringPref(fade, '0 0');
+    defaults.setBoolPref(native, false);
+    return root.requestFullscreen();
+  } finally {
+    defaults.setBoolPref(native, originalNative);
+    defaults.setStringPref(fade, originalFade);
+  }
+}
+
 function installStyle(doc) {
   const style = doc.createElementNS('http://www.w3.org/1999/xhtml', 'style');
   style.id = 'zotero-focused-mode-style';
@@ -101,12 +125,34 @@ FocusedWindow = class {
       this.exitItem = this.menuItem('toggle-focused-right-click', () => this.exit());
       this.doc.addEventListener('popupshowing', this.onPopup, true);
       this.refreshPreferences();
-      if (this.session.ownsFullscreen) this.win.fullScreen = true;
+      if (this.session.ownsFullscreen) this.enterFullscreen();
     } catch (error) {
       Zotero.logError(error);
       this.exit();
     }
   }
+
+  enterFullscreen() {
+    const session = this.session;
+    if (Zotero.isMac && Zotero.Prefs.get('extensions.focusedMode.emulateFullscreen', true)) {
+      const request = requestEmulatedFullscreen(this.root);
+      if (request) {
+        this.doc.addEventListener('fullscreenchange', this.onFullscreenChange);
+        request.catch(error => {
+          if (this.session !== session) return;
+          this.exit();
+          Zotero.logError(error);
+        });
+        return;
+      }
+    }
+    this.win.fullScreen = true;
+  }
+
+  onFullscreenChange = () => {
+    // Escape can end DOM fullscreen without invoking the plugin's shortcut.
+    if (!this.doc.fullscreenElement && !this.win.fullScreen) this.exit();
+  };
 
   get hideReader() {
     return !!this.session?.hideAnnotation && !this.session.revealed;
@@ -172,6 +218,7 @@ FocusedWindow = class {
     this.session = null;
     this.stopHover();
     this.doc.removeEventListener('popupshowing', this.onPopup, true);
+    this.doc.removeEventListener('fullscreenchange', this.onFullscreenChange);
     this.separator?.remove();
     this.exitItem?.remove();
     this.render();

@@ -30,6 +30,17 @@ The focused mode provides a distraction-free reading experience:
 - Preserves an already-active fullscreen session when focused mode is turned off
 - Hides the context pane to maximize reading space
 
+### macOS fullscreen
+
+Focused Mode uses native fullscreen by default. In Settings → Zotero Focused Mode,
+enable **Keep fullscreen on the current desktop** to use Gecko's emulated fullscreen
+without switching Spaces. The change applies the next time you enter focused mode.
+An already-fullscreen window keeps its existing mode.
+
+The plugin temporarily changes Gecko's fullscreen and entry animation defaults
+during the request, then restores them immediately. If those settings are locked
+or customized, the plugin keeps the native behavior.
+
 ## Installation
 
 1. Download the XPI file from the releases page

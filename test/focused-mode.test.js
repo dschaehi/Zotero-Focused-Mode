@@ -102,7 +102,7 @@ async function start(...windows) {
         get: name => prefs.get(name),
         registerObserver(name, fn) { observers.set(name, fn); return name; },
         unregisterObserver(name) { observers.delete(name); },
-        set(name, value) { prefs.set(name, value); observers.get(name)(); }
+        set(name, value) { prefs.set(name, value); observers.get(name)?.(); }
       }
     }
   });
@@ -300,5 +300,111 @@ test('exiting during a hover delay never hides the UI again', async () => {
   assert.equal(win.timers.size, 0);
   delayed();
   assert.equal(win.document.documentElement.hasAttribute(mode), false);
+  plugin.shutdown();
+});
+
+const emulation = 'extensions.focusedMode.emulateFullscreen';
+const nativeKey = 'full-screen-api.macos-native-full-screen';
+const fadeKey = 'full-screen-api.transition-duration.enter';
+const macKeys = { key: 'f', ctrlKey: true, metaKey: true };
+
+function simulateMac(plugin, win) {
+  plugin.Zotero.isMac = true;
+  const values = new Map([[nativeKey, true], [fadeKey, '200 200']]);
+  plugin.Services.prefs = {
+    prefIsLocked: () => false,
+    prefHasUserValue: () => false,
+    getPrefType: key => values.has(key),
+    getDefaultBranch: () => ({
+      getBoolPref: key => values.get(key),
+      getStringPref: key => values.get(key),
+      setStringPref: (key, value) => values.set(key, value),
+      setBoolPref: (key, value) => values.set(key, value)
+    })
+  };
+  const doc = win.document;
+  doc.fullscreenEnabled = true;
+  doc.documentElement.ownerDocument = doc;
+  return values;
+}
+
+test('Mac opt-in uses DOM fullscreen and restores Gecko defaults synchronously', async () => {
+  const win = makeWindow();
+  const plugin = await start(win);
+  const values = simulateMac(plugin, win);
+  const doc = win.document;
+  doc.documentElement.requestFullscreen = () => {
+    assert.equal(values.get(nativeKey), false);
+    assert.equal(values.get(fadeKey), '0 0');
+    win.fullScreen = true;
+    doc.fullscreenElement = doc.documentElement;
+    return Promise.resolve();
+  };
+  plugin.Zotero.Prefs.set(emulation, true);
+  press(win, macKeys);
+  assert.equal(doc.fullscreenElement, doc.documentElement);
+  assert.equal(values.get(nativeKey), true);
+  assert.equal(values.get(fadeKey), '200 200');
+  win.fullScreen = false;
+  doc.fullscreenElement = null;
+  doc.emit('fullscreenchange');
+  win.flush(win.frames);
+  assert.equal(doc.documentElement.attributes.size, 0);
+  assert.equal(win.ZoteroContextPane.collapsed, false);
+  assert.equal(doc.listeners.get('fullscreenchange').size, 0);
+  plugin.shutdown();
+});
+
+test('native mode remains the default and respects platform, existing fullscreen and custom settings', async () => {
+  const win = makeWindow();
+  const plugin = await start(win);
+  simulateMac(plugin, win);
+  win.document.documentElement.requestFullscreen = () => assert.fail('Unexpected DOM fullscreen');
+  press(win, macKeys);
+  assert.equal(win.fullScreen, true);
+  press(win, macKeys);
+  plugin.Zotero.Prefs.set(emulation, true);
+  plugin.Zotero.isMac = false;
+  press(win);
+  assert.equal(win.fullScreen, true);
+  press(win);
+  plugin.Zotero.isMac = true;
+  win.fullScreen = true;
+  press(win, macKeys);
+  press(win, macKeys);
+  assert.equal(win.fullScreen, true);
+  win.fullScreen = false;
+  plugin.Services.prefs.prefHasUserValue = key => key === fadeKey;
+  press(win, macKeys);
+  assert.equal(win.fullScreen, true);
+  plugin.shutdown();
+});
+
+test('failed emulation restores defaults and unwinds only the originating session', async () => {
+  const win = makeWindow();
+  const plugin = await start(win);
+  const values = simulateMac(plugin, win);
+  const errors = [];
+  plugin.Zotero.logError = error => errors.push(error);
+  plugin.Zotero.Prefs.set(emulation, true);
+  const root = win.document.documentElement;
+  for (const fail of [() => { throw Error('failed'); }, () => Promise.reject(Error('denied'))]) {
+    root.requestFullscreen = fail;
+    press(win, macKeys);
+    assert.equal(values.get(nativeKey), true);
+    assert.equal(values.get(fadeKey), '200 200');
+    await Promise.resolve();
+    win.flush(win.frames);
+    assert.equal(root.attributes.size, 0);
+    assert.equal(win.ZoteroContextPane.collapsed, false);
+  }
+  assert.equal(errors.length, 2);
+  press(win, macKeys);
+  press(win, macKeys);
+  plugin.Zotero.Prefs.set(emulation, false);
+  press(win, macKeys);
+  await Promise.resolve();
+  assert.equal(root.getAttribute(mode), 'window');
+  assert.equal(win.fullScreen, true);
   plugin.shutdown();
 });

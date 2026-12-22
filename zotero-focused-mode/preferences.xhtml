@@ -1,4 +1,4 @@
-<vbox>
+<vbox onload="if (Zotero.isMac) this.querySelector('#focused-mode-mac').hidden = false;">
   <linkset>
     <html:link rel="localization" href="toggles.ftl"/>
   </linkset>
@@ -22,6 +22,12 @@
 				for="zotero-focused-mode_disable-hover-reveal"
 				data-l10n-id="zotero-focused-mode_disable-hover-reveal"
 			></html:label>
+    </hbox>
+    <hbox id="focused-mode-mac" align="center" hidden="true">
+      <checkbox id="zotero-focused-mode_emulate-fullscreen"
+                preference="extensions.focusedMode.emulateFullscreen"/>
+      <html:label for="zotero-focused-mode_emulate-fullscreen"
+                  data-l10n-id="zotero-focused-mode_emulate-fullscreen">Keep fullscreen on the current desktop</html:label>
     </hbox>
 	</groupbox>
 </vbox>
